@@ -116,10 +116,67 @@ const nfHN = new Intl.NumberFormat('es-HN', { minimumFractionDigits: 2, maximumF
 const moneyDetail = (n) => (Number(n) || 0).toFixed(2);          // "1788.85" (ahorra ancho)
 const moneyTotal  = (n) => 'L' + nfHN.format(Number(n) || 0);     // "L13,788.85"
 const toNum = (n) => (Number.isFinite(+n) ? +n : 0);
-const round2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
 
 // ---- Formateo ESC/POS (58mm, FONT_A, 32 cols)
-function formatInvoiceESC(invoice) {
+function extractPrintData(invoice) {
+  const details = invoice?.invoice_details ?? invoice?.items ?? [];
+  const subtotalRaw = invoice?.subtotal;
+  const discountRaw = invoice?.discount_amount ?? invoice?.discount;
+  const isvRaw = invoice?.isv ?? invoice?.tax_amount;
+  const totalRaw = invoice?.total_amount ?? invoice?.total;
+
+  return {
+    details,
+    subtotal: toNum(subtotalRaw),
+    discount: toNum(discountRaw),
+    isv: toNum(isvRaw),
+    total: toNum(totalRaw),
+    hasSubtotal: subtotalRaw !== undefined && subtotalRaw !== null,
+    hasIsv: isvRaw !== undefined && isvRaw !== null,
+    hasTotal: totalRaw !== undefined && totalRaw !== null
+  };
+}
+
+function buildInvoicePreview(invoice, details, totals) {
+  const lines = [];
+  const invoiceNumber = invoice?.invoice_number ?? '';
+  const dateFmt = invoice?.created_at ? new Date(invoice.created_at) : new Date();
+  const dateStr = dateFmt.toLocaleString('es-HN', { hour12: false });
+  const customer = invoice?.customer_name ? `Cliente: ${invoice.customer_name}` : '';
+  const rtn = invoice?.rtn ? `RTN:     ${invoice.rtn}` : '';
+
+  lines.push('FACTURA PREVIEW');
+  lines.push(`Factura: ${invoiceNumber}`);
+  lines.push(`Fecha:   ${dateStr}`);
+  if (customer) lines.push(customer);
+  if (rtn) lines.push(rtn);
+  lines.push(repeat('-', COLS));
+  lines.push('Cant  Producto        P.Uni   Importe');
+
+  (details || []).forEach((d) => {
+    const qty = toNum(d.quantity);
+    const unit = toNum(d.unit_price);
+    const line = d.line_total != null ? toNum(d.line_total)
+      : (d.total_amount != null ? toNum(d.total_amount) : (qty * unit) + toNum(d.tax_amount));
+    const desc = (d.service_or_product ?? '').toString();
+    lines.push(
+      `${padNum(String(qty), 4)} ${padText(desc, 14, 'L')} ${padNum(moneyDetail(unit), 6)} ${padNum(moneyDetail(line), 7)}`
+    );
+  });
+
+  lines.push(repeat('-', COLS));
+  lines.push(`Subtotal: ${moneyTotal(totals.subtotal)}`);
+  if (totals.discount > 0) {
+    lines.push(`Descuento: -${moneyTotal(totals.discount)}`);
+  } else {
+    lines.push(`Descuento: ${moneyTotal(0)}`);
+  }
+  lines.push(`ISV:      ${moneyTotal(totals.isv)}`);
+  lines.push(`Total:    ${moneyTotal(totals.total)}`);
+  return lines.join('\n');
+}
+
+function formatInvoiceESC(invoice, details, totals) {
   const lf  = '\n';
   const enc = (s) => iconv.encode(s, ENCODING);
   const buffers = [];
@@ -130,11 +187,15 @@ function formatInvoiceESC(invoice) {
   const invoiceNumber = invoice?.invoice_number ?? '';
   const dateFmt = invoice?.created_at ? new Date(invoice.created_at) : new Date();
   const dateStr = dateFmt.toLocaleString('es-HN', { hour12: false });
+  const customer = invoice?.customer_name ? `Cliente: ${invoice.customer_name}` : '';
+  const rtn = invoice?.rtn ? `RTN:     ${invoice.rtn}` : '';
 
   buffers.push(
     ESC.ALIGN_CENTER, ESC.BOLD_ON, enc('Firulais HN'), FEED(1), ESC.BOLD_OFF,
     enc(`Factura: ${invoiceNumber}${lf}`),
     enc(`Fecha:   ${dateStr}${lf}`),
+    customer ? enc(`${customer}${lf}`) : Buffer.alloc(0),
+    rtn ? enc(`${rtn}${lf}`) : Buffer.alloc(0),
     FEED(1)
   );
 
@@ -149,10 +210,11 @@ function formatInvoiceESC(invoice) {
   buffers.push(enc(header));
 
   // Filas
-  (invoice?.invoice_details || []).forEach((d) => {
+  (details || []).forEach((d) => {
     const qty  = toNum(d.quantity);
     const unit = toNum(d.unit_price);                       // incluye ISV
-    const line = d.total_amount != null ? toNum(d.total_amount) : qty * unit; // con ISV
+    const line = d.line_total != null ? toNum(d.line_total)
+      : (d.total_amount != null ? toNum(d.total_amount) : (qty * unit) + toNum(d.tax_amount)); // con ISV
 
     const descLines = wrapDesc(d.service_or_product ?? '', L.desc);
 
@@ -180,24 +242,20 @@ function formatInvoiceESC(invoice) {
   buffers.push(enc(repeat('-', COLS) + lf));
 
   // Totales (precios incluyen ISV -> desglosar)
-  const totalGeneral = (invoice?.total_amount != null)
-    ? toNum(invoice.total_amount)
-    : (invoice?.invoice_details || []).reduce((a, d) => {
-        const q = toNum(d.quantity), u = toNum(d.unit_price);
-        const l = d.total_amount != null ? toNum(d.total_amount) : q * u;
-        return a + l;
-      }, 0);
-
-  const TAX_RATE = 0.15;
-  let subtotal = round2(totalGeneral / (1 + TAX_RATE));     // antes de ISV
-  let isv = round2(totalGeneral - subtotal);
-  // Ajuste por redondeo:
-  subtotal = round2(totalGeneral - isv);
+  const totalGeneral = totals.total;
+  const subtotal = totals.subtotal;
+  const isv = totals.isv;
 
   // Subtotal
   let label = 'Subtotal:';
   let value = moneyTotal(subtotal);
   let left = COLS - (label.length + value.length);
+  buffers.push(enc(repeat(' ', Math.max(0, left)) + label + value + lf));
+
+  // Descuento
+  label = 'Descuento:';
+  value = totals.discount > 0 ? `-${moneyTotal(totals.discount)}` : moneyTotal(0);
+  left = COLS - (label.length + value.length);
   buffers.push(enc(repeat(' ', Math.max(0, left)) + label + value + lf));
 
   // ISV 15%
@@ -232,16 +290,45 @@ function formatInvoiceESC(invoice) {
 app.post('/print/invoice', async (req, res) => {
   try {
     const invoice = req.body?.invoice;
-    if (!invoice || !Array.isArray(invoice?.invoice_details) || !invoice.invoice_details.length) {
-      return res.status(400).json({ ok: false, error: 'invoice con invoice_details requerido' });
+    if (!invoice) {
+      return res.status(400).json({ ok: false, message: 'invoice requerido' });
     }
 
-    const buffers = formatInvoiceESC(invoice);
+    const printData = extractPrintData(invoice);
+    if (!Array.isArray(printData.details) || !printData.details.length) {
+      return res.status(400).json({ ok: false, message: 'invoice_details requerido' });
+    }
+    if (!printData.hasSubtotal || !printData.hasIsv || !printData.hasTotal) {
+      return res.status(400).json({
+        ok: false,
+        message: 'subtotal, isv y total son requeridos en el invoice'
+      });
+    }
+
+    const preview = buildInvoicePreview(invoice, printData.details, printData);
+    console.log('\n' + preview + '\n');
+
+    const buffers = formatInvoiceESC(invoice, printData.details, printData);
     await writeToPrinter(buffers);
     const bytes = buffers.reduce((a, b) => a + b.length, 0);
     return res.json({ ok: true, bytes });
   } catch (err) {
-    return res.status(500).json({ ok: false, error: String(err?.message || err) });
+    const code = String(err?.code || '').toUpperCase();
+    const msg = String(err?.message || err || '').toLowerCase();
+    const printerUnavailable = code === 'ENOENT' || code === 'ENODEV' || code === 'EACCES' ||
+      code === 'EPERM' || code === 'EBUSY' ||
+      msg.includes('access is denied') || msg.includes('no such file') ||
+      msg.includes('not found') || msg.includes('device') || msg.includes('lpt');
+    if (printerUnavailable) {
+      return res.status(503).json({
+        ok: false,
+        message: 'No se pudo imprimir porque la impresora no está disponible o no se cuenta con permisos para acceder a ella.'
+      });
+    }
+    return res.status(500).json({
+      ok: false,
+      message: 'Error al imprimir la factura. Verifique el servicio de impresión e intente nuevamente.'
+    });
   }
 });
 
