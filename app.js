@@ -139,6 +139,8 @@ function extractPrintData(invoice) {
 
 function buildInvoicePreview(invoice, details, totals) {
   const lines = [];
+  const caiCode = invoice?.cai_code ?? '';
+  const caiExpiration = invoice?.expiration_date ?? '';
   const invoiceNumber = invoice?.invoice_number ?? '';
   const dateFmt = invoice?.created_at ? new Date(invoice.created_at) : new Date();
   const dateStr = dateFmt.toLocaleString('es-HN', { hour12: false });
@@ -146,6 +148,8 @@ function buildInvoicePreview(invoice, details, totals) {
   const rtn = invoice?.rtn ? `RTN:     ${invoice.rtn}` : '';
 
   lines.push('FACTURA PREVIEW');
+  if (caiCode) lines.push(`CAI:     ${caiCode}`);
+  if (caiExpiration) lines.push(`Fecha límite de emisión: ${caiExpiration}`);
   lines.push(`Factura: ${invoiceNumber}`);
   lines.push(`Fecha:   ${dateStr}`);
   if (customer) lines.push(customer);
@@ -184,6 +188,8 @@ function formatInvoiceESC(invoice, details, totals) {
   buffers.push(ESC.INIT, ESC.FONT_A);
 
   // Encabezado
+  const caiCode = invoice?.cai_code ?? '';
+  const caiExpiration = invoice?.expiration_date ?? '';
   const invoiceNumber = invoice?.invoice_number ?? '';
   const dateFmt = invoice?.created_at ? new Date(invoice.created_at) : new Date();
   const dateStr = dateFmt.toLocaleString('es-HN', { hour12: false });
@@ -192,6 +198,8 @@ function formatInvoiceESC(invoice, details, totals) {
 
   buffers.push(
     ESC.ALIGN_CENTER, ESC.BOLD_ON, enc('Firulais HN'), FEED(1), ESC.BOLD_OFF,
+    caiCode ? enc(`CAI:     ${caiCode}${lf}`) : Buffer.alloc(0),
+    caiExpiration ? enc(`Fecha límite de emisión:${lf}${caiExpiration}${lf}`) : Buffer.alloc(0),
     enc(`Factura: ${invoiceNumber}${lf}`),
     enc(`Fecha:   ${dateStr}${lf}`),
     customer ? enc(`${customer}${lf}`) : Buffer.alloc(0),
@@ -306,7 +314,7 @@ app.post('/print/invoice', async (req, res) => {
     }
 
     const preview = buildInvoicePreview(invoice, printData.details, printData);
-    console.log('\n' + preview + '\n');
+    console.log('\n===== INVOICE PREVIEW =====\n' + preview + '\n===========================\n');
 
     const buffers = formatInvoiceESC(invoice, printData.details, printData);
     await writeToPrinter(buffers);
