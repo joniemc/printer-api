@@ -84,6 +84,16 @@ async function writeToPrinter(buffers) {
 // ---- Utils
 const repeat = (s, n) => s.repeat(Math.max(0, n));
 
+function buildReceiptTypeLine(receiptType) {
+  const type = (receiptType ?? '').toString().trim();
+  if (!type) return '';
+  if (type.length >= COLS) return type;
+  const totalDashes = COLS - type.length;
+  const leftDashes = Math.floor(totalDashes / 2);
+  const rightDashes = totalDashes - leftDashes;
+  return `${repeat('-', leftDashes)}${type}${repeat('-', rightDashes)}`;
+}
+
 function padText(txt, len, align = 'L') {
   let s = (txt ?? '').toString();
   if (s.length > len) s = s.slice(0, len); // solo descripción se recorta
@@ -137,7 +147,7 @@ function extractPrintData(invoice) {
   };
 }
 
-function buildInvoicePreview(invoice, details, totals) {
+function buildInvoicePreview(invoice, details, totals, receiptType = '') {
   const lines = [];
   const caiCode = invoice?.cai_code ?? '';
   const caiExpiration = invoice?.expiration_date ?? '';
@@ -146,8 +156,10 @@ function buildInvoicePreview(invoice, details, totals) {
   const dateStr = dateFmt.toLocaleString('es-HN', { hour12: false });
   const customer = invoice?.customer_name ? `Cliente: ${invoice.customer_name}` : '';
   const rtn = invoice?.rtn ? `RTN:     ${invoice.rtn}` : '';
+  const receiptTypeLine = buildReceiptTypeLine(receiptType);
 
   lines.push('FACTURA PREVIEW');
+  if (receiptTypeLine) lines.push(receiptTypeLine);
   if (caiCode) lines.push(`CAI:     ${caiCode}`);
   if (caiExpiration) lines.push(`Fecha límite de emisión: ${caiExpiration}`);
   lines.push(`Factura: ${invoiceNumber}`);
@@ -180,7 +192,7 @@ function buildInvoicePreview(invoice, details, totals) {
   return lines.join('\n');
 }
 
-function formatInvoiceESC(invoice, details, totals) {
+function formatInvoiceESC(invoice, details, totals, receiptType = '') {
   const lf  = '\n';
   const enc = (s) => iconv.encode(s, ENCODING);
   const buffers = [];
@@ -195,9 +207,11 @@ function formatInvoiceESC(invoice, details, totals) {
   const dateStr = dateFmt.toLocaleString('es-HN', { hour12: false });
   const customer = invoice?.customer_name ? `Cliente: ${invoice.customer_name}` : '';
   const rtn = invoice?.rtn ? `RTN:     ${invoice.rtn}` : '';
+  const receiptTypeLine = buildReceiptTypeLine(receiptType);
 
   buffers.push(
     ESC.ALIGN_CENTER, ESC.BOLD_ON, enc('Firulais HN'), FEED(1), ESC.BOLD_OFF,
+    receiptTypeLine ? Buffer.concat([ESC.BOLD_ON, enc(`${receiptTypeLine}${lf}`), ESC.BOLD_OFF]) : Buffer.alloc(0),
     caiCode ? enc(`CAI:     ${caiCode}${lf}`) : Buffer.alloc(0),
     caiExpiration ? enc(`Fecha límite de emisión:${lf}${caiExpiration}${lf}`) : Buffer.alloc(0),
     enc(`Factura: ${invoiceNumber}${lf}`),
@@ -313,10 +327,19 @@ app.post('/print/invoice', async (req, res) => {
       });
     }
 
-    const preview = buildInvoicePreview(invoice, printData.details, printData);
-    console.log('\n===== INVOICE PREVIEW =====\n' + preview + '\n===========================\n');
+    const originalPreview = buildInvoicePreview(invoice, printData.details, printData, 'ORIGINAL');
+    const copyPreview = buildInvoicePreview(invoice, printData.details, printData, 'COPIA');
+    console.log(
+      '\n================= PREVIEW FACTURA ORIGINAL =================\n\n' +
+      originalPreview +
+      '\n\n================== PREVIEW FACTURA COPIA ==================\n\n' +
+      copyPreview +
+      '\n'
+    );
 
-    const buffers = formatInvoiceESC(invoice, printData.details, printData);
+    const originalBuffers = formatInvoiceESC(invoice, printData.details, printData, 'ORIGINAL');
+    const copyBuffers = formatInvoiceESC(invoice, printData.details, printData, 'COPIA');
+    const buffers = [...originalBuffers, ...copyBuffers];
     await writeToPrinter(buffers);
     const bytes = buffers.reduce((a, b) => a + b.length, 0);
     return res.json({ ok: true, bytes });
