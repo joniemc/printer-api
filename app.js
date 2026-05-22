@@ -341,7 +341,7 @@ app.post('/print/invoice', async (req, res) => {
     const originalBuffers = formatInvoiceESC(invoice, printData.details, printData, 'ORIGINAL');
     const copyBuffers = formatInvoiceESC(invoice, printData.details, printData, 'COPIA');
     await writeToPrinter(originalBuffers);
-    await wait(3000);
+    await wait(5000);
     await writeToPrinter(copyBuffers);
     const bytes = [...originalBuffers, ...copyBuffers].reduce((a, b) => a + b.length, 0);
     return res.json({ ok: true, bytes });
