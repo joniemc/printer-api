@@ -83,6 +83,7 @@ async function writeToPrinter(buffers) {
 
 // ---- Utils
 const repeat = (s, n) => s.repeat(Math.max(0, n));
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function buildReceiptTypeLine(receiptType) {
   const type = (receiptType ?? '').toString().trim();
@@ -339,9 +340,10 @@ app.post('/print/invoice', async (req, res) => {
 
     const originalBuffers = formatInvoiceESC(invoice, printData.details, printData, 'ORIGINAL');
     const copyBuffers = formatInvoiceESC(invoice, printData.details, printData, 'COPIA');
-    const buffers = [...originalBuffers, ...copyBuffers];
-    await writeToPrinter(buffers);
-    const bytes = buffers.reduce((a, b) => a + b.length, 0);
+    await writeToPrinter(originalBuffers);
+    await wait(3000);
+    await writeToPrinter(copyBuffers);
+    const bytes = [...originalBuffers, ...copyBuffers].reduce((a, b) => a + b.length, 0);
     return res.json({ ok: true, bytes });
   } catch (err) {
     const code = String(err?.code || '').toUpperCase();
